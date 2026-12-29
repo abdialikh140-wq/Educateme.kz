@@ -1,9 +1,11 @@
 """Простой торрент-клиент: движок libtorrent, интерфейс в браузере."""
 import argparse
 import json
+import os
 import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -60,6 +62,7 @@ class Client:
         self.data.mkdir(parents=True, exist_ok=True)
         self.lock = threading.RLock()
         self.added = {}
+        self.choosing = set()  # ждут, пока человек выберет файлы
         self.pending = 0
         net = not local_only
         self.ses = lt.session({
@@ -91,13 +94,22 @@ class Client:
         p.flags &= ~lt.torrent_flags.auto_managed
         if not restored:
             p.flags &= ~lt.torrent_flags.paused
+            p.flags |= lt.torrent_flags.default_dont_download
         p.flags |= lt.torrent_flags.duplicate_is_error
         with self.lock:
             h = self.ses.add_torrent(p)
             self.added[self.key(h)] = time.time()
             if not restored:
+                self.choosing.add(self.key(h))
+                self._start_single(h)
                 self._request_save(h)
         return self.key(h)
+
+    def _start_single(self, h):
+        """Если файл один, выбирать нечего: сразу качаем."""
+        info = h.torrent_file()
+        if info is not None and len(self.files(self.key(h))) == 1:
+            self.choose_files(self.key(h), range(info.files().num_files()))
 
     def add_magnet(self, uri):
         uri = uri.strip()
@@ -135,6 +147,7 @@ class Client:
             elif name == "remove":
                 self.ses.remove_torrent(h, lt.session.delete_files if delete_files else 0)
                 self.added.pop(key, None)
+                self.choosing.discard(key)
                 (self.data / f"{key}.resume").unlink(missing_ok=True)
                 return
             else:
@@ -163,7 +176,22 @@ class Client:
             old = h.get_file_priorities()
             h.prioritize_files([(old[i] or 4) if i in wanted else 0
                                 for i in range(info.files().num_files())])
+            self.choosing.discard(key)
             self._request_save(h)
+
+    def open_folder(self, key):
+        with self.lock:
+            h = self.find(key)
+            path, info = Path(h.status().save_path), h.torrent_file()
+            if info is not None:
+                own = path / Path(info.files().file_path(0)).parts[0]
+                path = own if own.is_dir() else path
+        if not path.is_dir():
+            raise ValueError("Папки ещё нет")
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)])
 
     def set_limits(self, down, up):
         down, up = (min(max(0, int(x)), 2**31 - 1) for x in (down, up))
@@ -197,6 +225,9 @@ class Client:
                               else STATES.get(t["state"], t["state"]))
                 if st.has_metadata and not t["size"] and not t["error"]:
                     t["progress"], t["label"] = 0, "Файлы не выбраны"
+                t["choose"] = st.has_metadata and key in self.choosing
+                if t["choose"]:
+                    t["label"] = "Выбери файлы"
                 t["why"] = diagnose(t) if t["size"] or not st.has_metadata else ""
                 out.append(t)
         out.sort(key=lambda t: t["name"].lower())
@@ -225,6 +256,9 @@ class Client:
                         tmp.replace(self.data / f"{key}.resume")
                 elif isinstance(a, lt.save_resume_data_failed_alert):
                     self.pending -= 1
+            for h in self.ses.get_torrents():
+                if self.key(h) in self.choosing:
+                    self._start_single(h)
 
     def run(self, stop):
         last = time.time()
@@ -295,7 +329,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
 
-def make_server(client, port, token, ip="127.0.0.1", phone=None):
+def make_server(client, port, token, ip="127.0.0.1", phone=None, on_quit=None):
     page = (HERE / "index.html").read_text("utf-8")
     if phone:  # страница для телефона ключа не содержит
         page = page.replace("__TOKEN__", token)
@@ -362,6 +396,11 @@ def make_server(client, port, token, ip="127.0.0.1", phone=None):
                         client.action(d["id"], d["action"], d.get("delete_files") is True)
                     elif self.path == "/api/files":
                         client.choose_files(d["id"], d["wanted"])
+                    elif self.path == "/api/open" and phone:
+                        client.open_folder(d["id"])
+                    elif self.path == "/api/quit" and on_quit:
+                        self.reply(200, {"ok": True})
+                        return on_quit()
                     elif self.path == "/api/phone" and phone:
                         return self.reply(200, phone.set(d["on"] is True))
                     elif self.path == "/api/limits":
@@ -369,7 +408,7 @@ def make_server(client, port, token, ip="127.0.0.1", phone=None):
                     else:
                         return self.reply(404, {"error": "Не найдено"})
                 self.reply(200, {"ok": True})
-            except (RuntimeError, ValueError, KeyError, TypeError) as e:
+            except (RuntimeError, ValueError, KeyError, TypeError, OSError) as e:
                 text = str(e)
                 if "already" in text or "duplicate" in text:
                     text = "Этот торрент уже добавлен"
@@ -379,15 +418,17 @@ def make_server(client, port, token, ip="127.0.0.1", phone=None):
 
 
 def main():
-    for stream in (sys.stdout, sys.stderr):
-        if stream:
-            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--downloads", default=Path.home() / "Downloads" / "Torrents")
     ap.add_argument("--data", default=Path.home() / ".my-torrent")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
+    if sys.stdout is None:  # .exe без консоли: сообщения пишем в файл
+        Path(a.data).mkdir(parents=True, exist_ok=True)
+        sys.stdout = sys.stderr = open(Path(a.data) / "log.txt", "w", encoding="utf-8", buffering=1)
+    else:
+        sys.stdout.reconfigure(errors="replace")
     with socket.socket() as s:  # вторая копия испортила бы файлы первой
         s.settimeout(1)
         if s.connect_ex(("127.0.0.1", a.port)) == 0:
@@ -397,11 +438,12 @@ def main():
             return
     client = Client(a.downloads, a.data)
     phone = Phone(client)
-    server = make_server(client, a.port, secrets.token_urlsafe(24), phone=phone)
+    server = make_server(client, a.port, secrets.token_urlsafe(24), phone=phone,
+                         on_quit=lambda: threading.Thread(target=server.shutdown).start())
     stop = threading.Event()
     threading.Thread(target=client.run, args=(stop,), daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
-    print(f"Открой {url}\nНе закрывай это окно, пока качаешь. Выход: Ctrl+C")
+    print(f"Открой {url}\nВыход: кнопка на странице или Ctrl+C")
     if not a.no_browser:
         webbrowser.open(url)
     try:

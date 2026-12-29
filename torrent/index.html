@@ -24,18 +24,19 @@ progress{width:100%;height:8px;accent-color:var(--acc);margin:10px 0}
 .files{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}.files label{display:flex;gap:8px;padding:5px 0;align-items:start}.files label span:first-of-type{flex:1;overflow-wrap:anywhere}.files div.fl{max-height:300px;overflow:auto}
 #qr{display:block;margin:12px auto;max-width:100%;border-radius:8px}[hidden]{display:none!important}
 body.drag{outline:3px dashed var(--acc);outline-offset:-8px}
+summary{cursor:pointer;padding:8px 0}.foot{margin-top:8px}
 .vh{position:absolute;opacity:0;width:1px;height:1px}
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);max-width:420px}
 </style></head><body><main>
 <header><h1>Мой торрент</h1><div class="num"><span class="speed" id="down">0 КБ/с</span> <span class="dim" id="up"></span></div></header>
-<canvas id="graph" role="img" aria-label="График скорости загрузки за две минуты"></canvas>
+<canvas id="graph" hidden role="img" aria-label="График скорости загрузки за две минуты"></canvas>
 <form id="add"><input id="uri" placeholder="Вставь magnet-ссылку" aria-label="Magnet-ссылка"><button class="main">Скачать</button>
 <label class="btn">Открыть .torrent<input class="vh" type="file" id="file" accept=".torrent" multiple></label></form>
 <div id="msg" role="alert"></div><div id="list"></div>
-<div id="empty">Пока пусто. Вставь ссылку или перетащи сюда .torrent</div>
-<form class="lim" id="lim"><label>Лимит загрузки <input id="ld" type="number" min="0" value="0"> КБ/с</label>
+<div id="empty">Пока пусто. Нажми Ctrl+V, чтобы вставить magnet-ссылку, или перетащи сюда файл .torrent</div>
+<details id="set"><summary>Настройки</summary><form class="lim" id="lim"><label>Лимит загрузки <input id="ld" type="number" min="0" value="0"> КБ/с</label>
 <label>отдачи <input id="lu" type="number" min="0" value="0"> КБ/с</label><button>Применить</button><span class="dim">0 = без лимита</span></form>
-<div class="row"><div class="dim" id="info"></div><button id="phone" hidden>Управлять с телефона</button></div>
+</details><div class="row foot"><div class="dim" id="info"></div><div class="acts"><button id="phone" hidden>Управлять с телефона</button><button id="quit" hidden>Выход</button></div></div>
 <dialog id="pd"><p>Подключи телефон к тому же Wi-Fi и наведи камеру на код.</p><img id="qr" alt="QR-код со ссылкой для телефона"><p class="dim" id="purl"></p>
 <p class="dim">Не показывай код чужим: с ним можно управлять загрузками. Включай только дома, не в общем Wi-Fi.</p>
 <form method="dialog"><button>Закрыть</button><button id="poff">Выключить доступ</button></form></dialog>
@@ -55,12 +56,14 @@ function card(id){const c=el("section","t"),r=el("div","row"),name=el("b"),state
  const o={c,name,state,bar,a,b,why,t:null};r.append(name,state);nums.append(a,b);
  const btn=(x,f)=>{const e=el("button","",x);e.onclick=()=>run(f);acts.append(e);return e};
  o.pp=btn("Пауза",()=>api("action",{id,action:o.t.paused||o.t.error?"resume":"pause"}));
- const box=el("div","files");box.hidden=true;btn("Выбрать файлы",async()=>{if(!box.hidden){box.hidden=true;return}
+ const box=el("div","files");box.hidden=true;if(PC)btn("Открыть папку",()=>api("open",{id}));
+ o.show=async()=>{
   const fs=(await api("files?id="+id)).files;box.replaceChildren();box.hidden=false;if(!fs.length){box.append(el("p","dim","Список файлов ещё не получен, попробуй чуть позже."));return}
-  const fl=el("div","fl"),bs=fs.map(f=>{const l=el("label"),i=el("input");i.type="checkbox";i.checked=f.wanted;i.value=f.index;l.append(i,el("span","",f.path),el("span","dim num",size(f.size)));fl.append(l);return i});
+  const fl=el("div","fl"),bs=fs.map(f=>{const l=el("label"),i=el("input");i.type="checkbox";i.checked=o.t.choose||f.wanted;i.value=f.index;l.append(i,el("span","",f.path),el("span","dim num",size(f.size)));fl.append(l);return i});
   const ac=el("div","acts"),b=(x,g)=>{const e=el("button","",x);e.onclick=g;ac.append(e)};
-  b("Сохранить выбор",()=>run(async()=>{await api("files",{id,wanted:bs.filter(i=>i.checked).map(i=>+i.value)});box.hidden=true}));
-  b("Все",()=>bs.forEach(i=>i.checked=true));b("Ничего",()=>bs.forEach(i=>i.checked=false));box.append(fl,ac)});
+  b(o.t.choose?"Скачать выбранное":"Сохранить выбор",()=>run(async()=>{const w=bs.filter(i=>i.checked).map(i=>+i.value);if(!w.length&&o.t.choose)throw Error("Выбери хотя бы один файл");await api("files",{id,wanted:w});box.hidden=true}));
+  b("Все",()=>bs.forEach(i=>i.checked=true));b("Ничего",()=>bs.forEach(i=>i.checked=false));ac.firstChild.className="main";box.append(fl,ac)};
+ btn("Выбрать файлы",async()=>{if(box.hidden)await o.show();else box.hidden=true});
  btn("Проверить файлы",()=>api("action",{id,action:"recheck"}));
  btn("Удалить",async()=>{const v=await ask(o.t.name);if(v)await api("action",{id,action:"remove",delete_files:v==="files"})});
  c.append(r,bar,nums,why,acts,box);return o}
@@ -75,19 +78,26 @@ async function tick(){const s=await api("status");
  const ids=new Set(s.torrents.map(t=>t.id));for(const[i,o]of cards)if(!ids.has(i)){o.c.remove();cards.delete(i)}
  for(const t of s.torrents){let o=cards.get(t.id);if(!o){o=card(t.id);cards.set(t.id,o);$("list").append(o.c)}o.t=t;
   o.name.textContent=t.name;o.state.textContent=t.label+" · "+(t.progress*100).toFixed(1).replace(".",",")+"%";o.bar.value=t.progress;
-  o.a.textContent=size(t.done)+" из "+size(t.size)+" · ↓ "+size(t.down)+"/с · ↑ "+size(t.up)+"/с";
+  o.a.parentElement.hidden=t.choose;o.a.textContent=size(t.done)+" из "+size(t.size)+" · ↓ "+size(t.down)+"/с · ↑ "+size(t.up)+"/с";
   o.b.textContent=[eta(t.eta),"сиды "+t.seeds,"всего подключено "+t.peers].filter(Boolean).join(" · ");
-  o.why.textContent=t.why;o.why.hidden=!t.why;o.pp.textContent=t.paused||t.error?"Продолжить":"Пауза"}
+  o.why.textContent=t.why;o.why.hidden=!t.why;o.pp.textContent=t.paused||t.error?"Продолжить":t.progress>=1?"Остановить раздачу":"Пауза";
+  if(t.choose&&!o.asked){o.asked=true;o.show().catch(()=>{o.asked=false})}}
+ const act=s.torrents.filter(t=>!t.paused&&!t.choose&&t.size&&t.progress<1),all=act.reduce((a,t)=>a+t.size,0);
+ document.title=(all?Math.floor(act.reduce((a,t)=>a+t.done,0)/all*100)+"% · ":"")+"Мой торрент";$("graph").hidden=!s.torrents.length;
  return sum("down")}
-async function loop(){try{hist.push(await tick());if(hist.length>120)hist.shift();draw();if($("msg").dataset.off){$("msg").textContent="";delete $("msg").dataset.off}}
+let bye=false;
+async function loop(){if(bye)return;try{hist.push(await tick());if(hist.length>120)hist.shift();draw();if($("msg").dataset.off){$("msg").textContent="";delete $("msg").dataset.off}}
  catch(e){$("msg").textContent=e.code===403?(PC?"Программа перезапущена, обнови страницу.":"Ссылка устарела. Открой QR-код на компьютере заново."):"Нет связи с программой. Проверь, что её окно открыто, и обнови страницу.";$("msg").dataset.off=1}setTimeout(loop,1000)}
 const files=l=>run(async()=>{for(const f of l)await api("file",f,true)});
 $("add").onsubmit=e=>{e.preventDefault();const u=$("uri").value.trim();if(u)run(async()=>{await api("magnet",{uri:u});$("uri").value=""})};
 $("file").onchange=async e=>{await files([...e.target.files]);e.target.value=""};
 $("lim").onsubmit=e=>{e.preventDefault();run(()=>api("limits",{down:$("ld").value*1024|0,up:$("lu").value*1024|0}))};
+addEventListener("paste",e=>{if(e.target.matches("input"))return;const u=(e.clipboardData.getData("text")||"").trim();
+ if(/^magnet:\?/i.test(u))run(()=>api("magnet",{uri:u}));else if(e.clipboardData.files.length)files([...e.clipboardData.files])});
 ondragover=e=>{e.preventDefault();document.body.classList.add("drag")};ondragleave=()=>document.body.classList.remove("drag");
 ondrop=e=>{e.preventDefault();document.body.classList.remove("drag");files([...e.dataTransfer.files])};
 if(PC){$("phone").hidden=false;$("phone").onclick=()=>run(async()=>{const p=await api("phone",{on:true});$("qr").src=p.qr;$("purl").textContent=p.url;$("pd").showModal()});
+$("quit").hidden=false;$("quit").onclick=async()=>{try{await api("quit",{});bye=true;document.title="Мой торрент";document.querySelector("main").replaceChildren(el("h1","","Программа закрыта"),el("p","dim","Загрузки сохранены и продолжатся при следующем запуске. Вкладку можно закрыть."))}catch(e){$("msg").textContent=e.message}};
 $("poff").onclick=()=>run(()=>api("phone",{on:false}))}
 loop();
 </script></body></html>

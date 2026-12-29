@@ -44,8 +44,13 @@ class EndToEnd(unittest.TestCase):
                                              "save_path": str(src)})
         self.assertTrue(wait(lambda: self.seed_h.status().is_seeding))
         self.client = self.make()
+        self.stop = threading.Event()
+        self.addCleanup(self.stop.set)
+        threading.Thread(target=self.client.run, args=(self.stop,), daemon=True).start()
+        self.quit = threading.Event()
         self.phone = app.Phone(self.client, 0, lambda: "127.0.0.1")
-        self.server = app.make_server(self.client, 0, "tok", phone=self.phone)
+        self.server = app.make_server(self.client, 0, "tok", phone=self.phone,
+                                      on_quit=self.quit.set)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -82,6 +87,7 @@ class EndToEnd(unittest.TestCase):
         key = self.first()["id"]
         self.assertEqual(self.call("action", {"id": key, "action": "pause"})[0], 200)
         self.assertTrue(wait(lambda: self.first()["paused"]))
+        self.stop.set()
         self.client.close()
         again = self.make()
         self.assertTrue(wait(lambda: again.status()["torrents"][0]["progress"] == 1))
@@ -103,6 +109,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(self.call("status", host="evil.example")[0], 403)
         self.assertEqual(self.call("file", b"garbage")[0], 400)
         self.assertEqual(self.call("magnet", {"uri": "nope"})[0], 400)
+
+    def test_quit(self):
+        self.assertEqual(self.call("quit", {}, token="x")[0], 403)
+        self.assertFalse(self.quit.is_set())
+        self.assertEqual(self.call("quit", {})[0], 200)
+        self.assertTrue(self.quit.wait(2))
 
     def test_limits_persist(self):
         self.assertEqual(self.call("limits", {"down": 102400, "up": 0})[0], 200)
@@ -126,13 +138,17 @@ class EndToEnd(unittest.TestCase):
         key = self.first()["id"]
         files = self.call(f"files?id={key}")[1]["files"]
         self.assertEqual([f["path"] for f in files], ["multi/a.bin", "multi/b.bin"])
+        self.assertTrue(self.first()["choose"])
+        self.assertEqual(self.first()["size"], 0)  # до выбора ничего не качаем
         self.assertEqual(self.call("files", {"id": key, "wanted": [files[0]["index"]]})[0], 200)
+        self.assertFalse(self.first()["choose"])
         self.assertTrue(wait(lambda: self.first()["size"] == 400_000))
         self.client.find(key).connect_peer(("127.0.0.1", self.seed.listen_port()))
         self.assertTrue(wait(lambda: self.first()["progress"] == 1))
         self.assertTrue(wait(lambda: (self.root / "dl/multi/a.bin").read_bytes()
                              == (src / "a.bin").read_bytes()))
         self.assertFalse((self.root / "dl/multi/b.bin").exists())
+        self.stop.set()
         self.client.close()
         again = self.make()
         self.assertTrue(wait(lambda: [f["wanted"] for f in again.files(key)] == [True, False]))
@@ -164,6 +180,13 @@ class EndToEnd(unittest.TestCase):
                 return e.code
         self.assertEqual([ask("status", token), ask("status", "x"), ask("status", "tok"),
                           ask("phone", token)], [200, 403, 403, 404])
+        for path in ("quit", "open"):  # только с компьютера
+            r = urllib.request.Request(f"{base}/api/{path}", b'{"id": "x"}', {"X-Token": token})
+            with self.assertRaises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(r)
+            self.assertEqual(e.exception.code, 404)
+            e.exception.close()
+        self.assertFalse(self.quit.is_set())
         self.call("phone", {"on": False})
         with self.assertRaises(urllib.error.URLError):
             ask("status", token)
