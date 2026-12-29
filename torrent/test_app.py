@@ -137,6 +137,16 @@ class EndToEnd(unittest.TestCase):
         again = self.make()
         self.assertTrue(wait(lambda: [f["wanted"] for f in again.files(key)] == [True, False]))
 
+    def test_choose_nothing_then_file(self):
+        self.call("file", self.raw)
+        key = self.first()["id"]
+        self.call("files", {"id": key, "wanted": []})
+        self.assertTrue(wait(lambda: self.first()["label"] == "Файлы не выбраны"))
+        self.assertEqual(self.first()["progress"], 0)
+        self.call("files", {"id": key, "wanted": [0]})
+        self.assertTrue(wait(lambda: self.first()["size"] == len(self.payload)))
+        self.fetch()
+
     def test_phone(self):
         self.assertFalse(self.call("phone")[1]["on"])
         info = self.call("phone", {"on": True})[1]

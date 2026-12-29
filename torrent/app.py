@@ -195,7 +195,9 @@ class Client:
                 t["eta"] = left / t["down"] if t["down"] > 1024 and left else None
                 t["label"] = ("Ошибка" if t["error"] else "Пауза" if t["paused"]
                               else STATES.get(t["state"], t["state"]))
-                t["why"] = diagnose(t)
+                if st.has_metadata and not t["size"] and not t["error"]:
+                    t["progress"], t["label"] = 0, "Файлы не выбраны"
+                t["why"] = diagnose(t) if t["size"] or not st.has_metadata else ""
                 out.append(t)
         out.sort(key=lambda t: t["name"].lower())
         return {"torrents": out, "limits": {"down": limit, "up": s["upload_rate_limit"]},
