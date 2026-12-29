@@ -1,1 +1,2 @@
 libtorrent>=2.0.9
+segno>=1.6

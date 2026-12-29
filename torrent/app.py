@@ -3,13 +3,17 @@ import argparse
 import json
 import secrets
 import shutil
+import socket
+import sys
 import threading
 import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import libtorrent as lt
+import segno
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 20 * 1024 * 1024
@@ -137,6 +141,30 @@ class Client:
                 raise ValueError("Неизвестное действие")
             self._request_save(h)
 
+    def files(self, key):
+        with self.lock:
+            h = self.find(key)
+            info = h.torrent_file()
+            if info is None:
+                return []
+            fs, done, prio = info.files(), h.file_progress(), h.get_file_priorities()
+            return [{"index": i, "path": fs.file_path(i).replace("\\", "/"),
+                     "size": fs.file_size(i), "done": done[i], "wanted": prio[i] > 0}
+                    for i in range(fs.num_files())
+                    if not fs.file_flags(i) & lt.file_flags_t.flag_pad_file]
+
+    def choose_files(self, key, wanted):
+        wanted = {int(i) for i in wanted}
+        with self.lock:
+            h = self.find(key)
+            info = h.torrent_file()
+            if info is None:
+                raise ValueError("Список файлов ещё не получен")
+            old = h.get_file_priorities()
+            h.prioritize_files([(old[i] or 4) if i in wanted else 0
+                                for i in range(info.files().num_files())])
+            self._request_save(h)
+
     def set_limits(self, down, up):
         down, up = (min(max(0, int(x)), 2**31 - 1) for x in (down, up))
         self.ses.apply_settings({"download_rate_limit": down, "upload_rate_limit": up})
@@ -216,10 +244,63 @@ class Client:
             self.pump()
 
 
-def make_server(client, port, token):
-    page = (HERE / "index.html").read_text("utf-8").replace("__TOKEN__", token)
+def lan_ip():
+    """Адрес компьютера в домашней сети. Пакеты при этом не отправляются."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("10.255.255.255", 1))
+            ip = s.getsockname()[0]
+        except OSError:
+            ip = "127.0.0.1"
+    if ip.startswith("127."):
+        raise ValueError("Компьютер не подключён к домашней сети")
+    return ip
+
+
+class Phone:
+    """Доступ с телефона: выключен, пока его не включат на компьютере."""
+
+    def __init__(self, client, port=8766, find_ip=lan_ip):
+        self.client, self.port, self.find_ip = client, port, find_ip
+        self.lock = threading.Lock()
+        self.server, self.url = None, ""
+
+    def info(self):
+        qr = segno.make(self.url).svg_data_uri(scale=5, border=3, light="#fff") if self.url else ""
+        return {"on": bool(self.url), "url": self.url, "qr": qr}
+
+    def set(self, on):
+        with self.lock:
+            if on and not self.server:
+                ip, token = self.find_ip(), secrets.token_urlsafe(16)
+                try:
+                    self.server = make_server(self.client, self.port, token, ip)
+                except OSError:
+                    raise ValueError(f"Порт {self.port} занят другой программой") from None
+                threading.Thread(target=self.server.serve_forever, daemon=True).start()
+                # Ключ стоит после #, поэтому браузер не шлёт его в адресе запроса.
+                self.url = f"http://{ip}:{self.server.server_port}/#{token}"
+            elif not on and self.server:
+                self.server.shutdown()
+                self.server.server_close()
+                self.server, self.url = None, ""
+            return self.info()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # В Windows этот флаг разрешил бы двум копиям занять один порт.
+    allow_reuse_address = sys.platform != "win32"
+
+
+def make_server(client, port, token, ip="127.0.0.1", phone=None):
+    page = (HERE / "index.html").read_text("utf-8")
+    if phone:  # страница для телефона ключа не содержит
+        page = page.replace("__TOKEN__", token)
 
     class Handler(BaseHTTPRequestHandler):
+        timeout = 30
+
         def log_message(self, *a):
             pass
 
@@ -237,18 +318,29 @@ def make_server(client, port, token):
         def allowed(self, need_token=True):
             # Чужие сайты не должны управлять клиентом через браузер.
             p = self.server.server_port
-            if self.headers.get("Host") not in (f"127.0.0.1:{p}", f"localhost:{p}"):
+            if self.headers.get("Host") not in {f"{ip}:{p}"} | ({f"localhost:{p}"} if phone else set()):
                 return False
             return not need_token or secrets.compare_digest(
                 self.headers.get("X-Token", "").encode(), token.encode())
 
         def do_GET(self):
-            if self.path == "/" and self.allowed(False):
+            url = urlsplit(self.path)
+            if url.path == "/" and self.allowed(False):
                 self.reply(200, page.encode(), "text/html")
-            elif self.path == "/api/status" and self.allowed():
-                self.reply(200, client.status())
-            else:
+            elif not self.allowed():
                 self.reply(403, {"error": "Нет доступа"})
+            elif url.path == "/api/status":
+                self.reply(200, client.status())
+            elif url.path == "/api/files":
+                try:
+                    key = parse_qs(url.query).get("id", [""])[0]
+                    self.reply(200, {"files": client.files(key)})
+                except (KeyError, RuntimeError):
+                    self.reply(404, {"error": "Торрент не найден"})
+            elif url.path == "/api/phone" and phone:
+                self.reply(200, phone.info())
+            else:
+                self.reply(404, {"error": "Не найдено"})
 
         def do_POST(self):
             if not self.allowed():
@@ -266,6 +358,10 @@ def make_server(client, port, token):
                         client.add_magnet(d["uri"])
                     elif self.path == "/api/action":
                         client.action(d["id"], d["action"], d.get("delete_files") is True)
+                    elif self.path == "/api/files":
+                        client.choose_files(d["id"], d["wanted"])
+                    elif self.path == "/api/phone" and phone:
+                        return self.reply(200, phone.set(d["on"] is True))
                     elif self.path == "/api/limits":
                         client.set_limits(d["down"], d["up"])
                     else:
@@ -277,18 +373,29 @@ def make_server(client, port, token):
                     text = "Этот торрент уже добавлен"
                 self.reply(400, {"error": text})
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    return Server((ip, port), Handler)
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if stream:
+            stream.reconfigure(errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--downloads", default=Path.home() / "Downloads" / "Torrents")
     ap.add_argument("--data", default=Path.home() / ".my-torrent")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
+    with socket.socket() as s:  # вторая копия испортила бы файлы первой
+        s.settimeout(1)
+        if s.connect_ex(("127.0.0.1", a.port)) == 0:
+            print("Программа уже запущена.")
+            if not a.no_browser:
+                webbrowser.open(f"http://127.0.0.1:{a.port}/")
+            return
     client = Client(a.downloads, a.data)
-    server = make_server(client, a.port, secrets.token_urlsafe(24))
+    phone = Phone(client)
+    server = make_server(client, a.port, secrets.token_urlsafe(24), phone=phone)
     stop = threading.Event()
     threading.Thread(target=client.run, args=(stop,), daemon=True).start()
     url = f"http://127.0.0.1:{server.server_port}/"
@@ -301,6 +408,7 @@ def main():
         print("Сохраняю...")
     finally:
         stop.set()
+        phone.set(False)
         client.close()
 
 

@@ -21,6 +21,8 @@ button:hover,.btn:hover{border-color:var(--acc)}.main{background:var(--acc);colo
 progress{width:100%;height:8px;accent-color:var(--acc);margin:10px 0}
 .why{color:var(--warn);margin:8px 0 0}.acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}.acts button{padding:5px 10px;font-size:13px}
 #msg{color:var(--bad);min-height:1.4em}#empty{text-align:center;padding:40px 0;color:var(--dim)}
+.files{margin-top:10px;border-top:1px solid var(--line);padding-top:10px}.files label{display:flex;gap:8px;padding:5px 0;align-items:start}.files label span:first-of-type{flex:1;overflow-wrap:anywhere}.files div.fl{max-height:300px;overflow:auto}
+#qr{display:block;margin:12px auto;max-width:100%;border-radius:8px}[hidden]{display:none!important}
 body.drag{outline:3px dashed var(--acc);outline-offset:-8px}
 .vh{position:absolute;opacity:0;width:1px;height:1px}
 dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);color:var(--fg);max-width:420px}
@@ -33,14 +35,19 @@ dialog{border:1px solid var(--line);border-radius:12px;background:var(--card);co
 <div id="empty">Пока пусто. Вставь ссылку или перетащи сюда .torrent</div>
 <form class="lim" id="lim"><label>Лимит загрузки <input id="ld" type="number" min="0" value="0"> КБ/с</label>
 <label>отдачи <input id="lu" type="number" min="0" value="0"> КБ/с</label><button>Применить</button><span class="dim">0 = без лимита</span></form>
-<div class="dim" id="info"></div>
+<div class="row"><div class="dim" id="info"></div><button id="phone" hidden>Управлять с телефона</button></div>
+<dialog id="pd"><p>Подключи телефон к тому же Wi-Fi и наведи камеру на код.</p><img id="qr" alt="QR-код со ссылкой для телефона"><p class="dim" id="purl"></p>
+<p class="dim">Не показывай код чужим: с ним можно управлять загрузками. Включай только дома, не в общем Wi-Fi.</p>
+<form method="dialog"><button>Закрыть</button><button id="poff">Выключить доступ</button></form></dialog>
 <dialog id="dlg"><p id="dq"></p><form method="dialog"><button value="keep">Только из списка</button><button value="files">Вместе с файлами</button><button value="">Отмена</button></form></dialog>
 </main><script>
-const T="__TOKEN__",$=i=>document.getElementById(i),hist=[];let first=true;
+let T="__TOKEN__";const PC=!T.startsWith("__");
+if(!PC){if(location.hash.length>1){sessionStorage.k=location.hash.slice(1);history.replaceState(null,"","/")}T=sessionStorage.k||""}
+const $=i=>document.getElementById(i),hist=[];let first=true;
 const size=b=>{let u=["Б","КБ","МБ","ГБ","ТБ"],i=0;while(b>=1024&&i<4){b/=1024;i++}return b.toFixed(b<10&&i?1:0).replace(".",",")+" "+u[i]};
 const eta=s=>{if(s==null)return"";s=Math.round(s);const h=s/3600|0,m=s%3600/60|0;return"осталось "+(h?h+" ч "+m+" мин":m?m+" мин":s+" с")};
 async function api(p,body,raw){const r=await fetch("/api/"+p,{method:body===undefined?"GET":"POST",headers:{"X-Token":T},body:raw?body:body&&JSON.stringify(body)});
- const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+ const j=await r.json();if(!r.ok){const e=Error(j.error);e.code=r.status;throw e}return j}
 async function run(f){try{$("msg").textContent="";await f();await tick()}catch(e){$("msg").textContent=e.message}}
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
 const cards=new Map();
@@ -48,9 +55,15 @@ function card(id){const c=el("section","t"),r=el("div","row"),name=el("b"),state
  const o={c,name,state,bar,a,b,why,t:null};r.append(name,state);nums.append(a,b);
  const btn=(x,f)=>{const e=el("button","",x);e.onclick=()=>run(f);acts.append(e);return e};
  o.pp=btn("Пауза",()=>api("action",{id,action:o.t.paused||o.t.error?"resume":"pause"}));
+ const box=el("div","files");box.hidden=true;btn("Выбрать файлы",async()=>{if(!box.hidden){box.hidden=true;return}
+  const fs=(await api("files?id="+id)).files;box.replaceChildren();box.hidden=false;if(!fs.length){box.append(el("p","dim","Список файлов ещё не получен, попробуй чуть позже."));return}
+  const fl=el("div","fl"),bs=fs.map(f=>{const l=el("label"),i=el("input");i.type="checkbox";i.checked=f.wanted;i.value=f.index;l.append(i,el("span","",f.path),el("span","dim num",size(f.size)));fl.append(l);return i});
+  const ac=el("div","acts"),b=(x,g)=>{const e=el("button","",x);e.onclick=g;ac.append(e)};
+  b("Сохранить выбор",()=>run(async()=>{await api("files",{id,wanted:bs.filter(i=>i.checked).map(i=>+i.value)});box.hidden=true}));
+  b("Все",()=>bs.forEach(i=>i.checked=true));b("Ничего",()=>bs.forEach(i=>i.checked=false));box.append(fl,ac)});
  btn("Проверить файлы",()=>api("action",{id,action:"recheck"}));
  btn("Удалить",async()=>{const v=await ask(o.t.name);if(v)await api("action",{id,action:"remove",delete_files:v==="files"})});
- c.append(r,bar,nums,why,acts);return o}
+ c.append(r,bar,nums,why,acts,box);return o}
 const ask=n=>new Promise(ok=>{const d=$("dlg");$("dq").textContent="Удалить «"+n+"»?";d.returnValue="";d.onclose=()=>ok(d.returnValue);d.showModal()});
 function draw(){const c=$("graph"),k=devicePixelRatio||1,w=c.width=c.clientWidth*k,h=c.height=c.clientHeight*k,x=c.getContext("2d"),m=Math.max(1024,...hist);
  x.beginPath();hist.forEach((v,i)=>x.lineTo(w-(hist.length-1-i)*w/119,h-2*k-v/m*(h-6*k)));x.strokeStyle=getComputedStyle(document.body).getPropertyValue("--acc");x.lineWidth=2*k;x.stroke()}
@@ -67,12 +80,14 @@ async function tick(){const s=await api("status");
   o.why.textContent=t.why;o.why.hidden=!t.why;o.pp.textContent=t.paused||t.error?"Продолжить":"Пауза"}
  return sum("down")}
 async function loop(){try{hist.push(await tick());if(hist.length>120)hist.shift();draw();if($("msg").dataset.off){$("msg").textContent="";delete $("msg").dataset.off}}
- catch(e){$("msg").textContent="Нет связи с программой. Проверь, что её окно открыто, и обнови страницу.";$("msg").dataset.off=1}setTimeout(loop,1000)}
+ catch(e){$("msg").textContent=e.code===403?(PC?"Программа перезапущена, обнови страницу.":"Ссылка устарела. Открой QR-код на компьютере заново."):"Нет связи с программой. Проверь, что её окно открыто, и обнови страницу.";$("msg").dataset.off=1}setTimeout(loop,1000)}
 const files=l=>run(async()=>{for(const f of l)await api("file",f,true)});
 $("add").onsubmit=e=>{e.preventDefault();const u=$("uri").value.trim();if(u)run(async()=>{await api("magnet",{uri:u});$("uri").value=""})};
 $("file").onchange=async e=>{await files([...e.target.files]);e.target.value=""};
 $("lim").onsubmit=e=>{e.preventDefault();run(()=>api("limits",{down:$("ld").value*1024|0,up:$("lu").value*1024|0}))};
 ondragover=e=>{e.preventDefault();document.body.classList.add("drag")};ondragleave=()=>document.body.classList.remove("drag");
 ondrop=e=>{e.preventDefault();document.body.classList.remove("drag");files([...e.dataTransfer.files])};
+if(PC){$("phone").hidden=false;$("phone").onclick=()=>run(async()=>{const p=await api("phone",{on:true});$("qr").src=p.qr;$("purl").textContent=p.url;$("pd").showModal()});
+$("poff").onclick=()=>run(()=>api("phone",{on:false}))}
 loop();
 </script></body></html>

@@ -44,10 +44,12 @@ class EndToEnd(unittest.TestCase):
                                              "save_path": str(src)})
         self.assertTrue(wait(lambda: self.seed_h.status().is_seeding))
         self.client = self.make()
-        self.server = app.make_server(self.client, 0, "tok")
+        self.phone = app.Phone(self.client, 0, lambda: "127.0.0.1")
+        self.server = app.make_server(self.client, 0, "tok", phone=self.phone)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.phone.set, False)
 
     def make(self):
         return app.Client(self.root / "dl", self.root / "data", "127.0.0.1:0", local_only=True)
@@ -105,6 +107,56 @@ class EndToEnd(unittest.TestCase):
     def test_limits_persist(self):
         self.assertEqual(self.call("limits", {"down": 102400, "up": 0})[0], 200)
         self.assertEqual(self.make().status()["limits"]["down"], 102400)
+
+
+    def test_choose_files(self):
+        src = self.root / "multi"
+        src.mkdir()
+        for n in "ab":
+            (src / f"{n}.bin").write_bytes(os.urandom(400_000))
+        fs = lt.file_storage()
+        lt.add_files(fs, str(src))
+        ct = lt.create_torrent(fs)
+        lt.set_piece_hashes(ct, str(self.root))
+        raw = lt.bencode(ct.generate())
+        seed = self.seed.add_torrent({"ti": lt.torrent_info(lt.bdecode(raw)),
+                                      "save_path": str(self.root)})
+        self.assertTrue(wait(lambda: seed.status().is_seeding))
+        self.call("file", raw)
+        key = self.first()["id"]
+        files = self.call(f"files?id={key}")[1]["files"]
+        self.assertEqual([f["path"] for f in files], ["multi/a.bin", "multi/b.bin"])
+        self.assertEqual(self.call("files", {"id": key, "wanted": [files[0]["index"]]})[0], 200)
+        self.assertTrue(wait(lambda: self.first()["size"] == 400_000))
+        self.client.find(key).connect_peer(("127.0.0.1", self.seed.listen_port()))
+        self.assertTrue(wait(lambda: self.first()["progress"] == 1))
+        self.assertTrue(wait(lambda: (self.root / "dl/multi/a.bin").read_bytes()
+                             == (src / "a.bin").read_bytes()))
+        self.assertFalse((self.root / "dl/multi/b.bin").exists())
+        self.client.close()
+        again = self.make()
+        self.assertTrue(wait(lambda: [f["wanted"] for f in again.files(key)] == [True, False]))
+
+    def test_phone(self):
+        self.assertFalse(self.call("phone")[1]["on"])
+        info = self.call("phone", {"on": True})[1]
+        base, token = info["url"].split("/#")
+        page = urllib.request.urlopen(base + "/").read().decode()
+        self.assertNotIn(token, page)
+        self.assertIn("__TOKEN__", page)
+
+        def ask(path, tok):
+            r = urllib.request.Request(f"{base}/api/{path}", headers={"X-Token": tok})
+            try:
+                return urllib.request.urlopen(r).status
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code
+        self.assertEqual([ask("status", token), ask("status", "x"), ask("status", "tok"),
+                          ask("phone", token)], [200, 403, 403, 404])
+        self.call("phone", {"on": False})
+        with self.assertRaises(urllib.error.URLError):
+            ask("status", token)
 
 
 class Diagnose(unittest.TestCase):
