@@ -77,7 +77,7 @@ class AppWindow:
 
     def run(self, check=None):
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MyGames.Library")
-        self.webview.start(self._check if check else None, check, gui="edgechromium",
+        self.webview.start(self._check if check else None, (check,), gui="edgechromium",
                            icon=str(HERE / "icon.ico"))
 
     def _check(self, report):
