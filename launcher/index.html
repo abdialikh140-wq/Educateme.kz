@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Мои игры</title>
+<style>
+:root{color-scheme:dark;--bg:#15171c;--side:#1c1f26;--card:#23272f;--fg:#eceef2;--dim:#a0a7b4;--line:#343a46;--go:#f2a33a;--ink:#1d1405;--bad:#ff8d85}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}[hidden]{display:none!important}
+header{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:14px 20px;background:var(--side);border-bottom:1px solid var(--line);position:sticky;top:0;z-index:1}
+h1{font-size:20px;margin:0 auto 0 0}
+input,select,button,.btn{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button,.btn{cursor:pointer}button:hover,.btn:hover{border-color:var(--go)}.go{background:var(--go);color:var(--ink);border-color:var(--go);font-weight:650}
+button:disabled{opacity:.6;cursor:default}:focus-visible,.btn:focus-within{outline:2px solid var(--go);outline-offset:2px}
+main{padding:20px}#msg{color:var(--bad);min-height:1.4em}.dim{color:var(--dim);font-size:13px;overflow-wrap:anywhere}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:20px}
+.g{display:flex;flex-direction:column;gap:8px;min-width:0}
+.cover{position:relative;aspect-ratio:2/3;width:100%;padding:0;border-radius:10px;overflow:hidden;display:grid;place-items:center;border:1px solid var(--line)}
+.cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}.cover b{font-size:22px;padding:12px;overflow-wrap:anywhere;color:#fff}
+.g strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+progress{width:100%;accent-color:var(--go)}
+#empty{text-align:center;padding:12vh 0;color:var(--dim)}#empty h2{color:var(--fg)}
+dialog{background:var(--side);color:var(--fg);border:1px solid var(--line);border-radius:12px;width:min(480px,92vw);padding:20px}dialog::backdrop{background:#000a}
+dialog label{display:block;margin:12px 0 4px}dialog input:not([type=file]),dialog select{width:100%}.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.vh{position:absolute;opacity:0;width:1px;height:1px}dialog label.btn{margin:0}
+</style></head><body>
+<header><h1>Мои игры</h1><input id="q" type="search" placeholder="Поиск" aria-label="Поиск">
+<select id="sort" aria-label="Порядок"><option value="last">Недавние</option><option value="name">По названию</option><option value="played">По времени в игре</option></select>
+<button class="go" id="add">Добавить игру</button><button id="quit">Выход</button></header>
+<main><div id="msg" role="alert"></div><div id="grid"></div>
+<div id="empty"><h2>Здесь будут твои игры</h2><p>Нажми «Добавить игру» и выбери .exe игры или .zip с ней.</p></div></main>
+<dialog id="addd"><h2>Добавить игру</h2><p class="dim">Игра из .exe останется на своём месте. Архив .zip распакуется в папку MyGames.</p>
+<button class="go" id="pick">Выбрать файл</button><form id="pf"><label for="path">Или вставь путь к файлу</label><input id="path" placeholder="C:\Games\game.exe"><div class="row"><button>Добавить по пути</button><button type="button" data-close>Отмена</button></div></form><div class="dim" id="amsg" role="alert"></div></dialog>
+<dialog id="ed"><h2 id="et"></h2><p class="dim" id="ei"></p><form id="ef"><label for="en">Название</label><input id="en" maxlength="100">
+<label for="ex">Какой файл запускать</label><select id="ex"></select>
+<div class="row"><button class="go">Сохранить</button><label class="btn">Обложка<input class="vh" type="file" id="ec" accept="image/png,image/jpeg,image/webp"></label><button type="button" id="eo">Открыть папку</button></div>
+<div class="row"><button type="button" id="er">Убрать из библиотеки</button><button type="button" id="ef2">Удалить с диска</button><button type="button" data-close>Закрыть</button></div></form><div class="dim" id="emsg" role="alert"></div></dialog>
+<script>
+const T="__TOKEN__",$=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+let S={games:[],jobs:[]},cur=null,bye=false,lost=false;
+async function api(p,b){const r=await fetch("/api/"+p,{method:b===undefined?"GET":"POST",headers:{"X-Token":T},body:b instanceof Blob?b:b&&JSON.stringify(b)});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
+const run=async(f,where="msg")=>{try{$(where).textContent="";await f();await tick()}catch(e){$(where).textContent=e.message}};
+const hours=s=>s<60?(s>0?"меньше минуты":"ещё не играл"):s<3600?Math.floor(s/60)+" мин":(s/3600).toFixed(1).replace(".",",")+" ч";
+const hue=n=>[...n].reduce((a,c)=>(a*31+c.codePointAt(0))%360,7);
+const cards=new Map();
+function card(id){const c=el("section","g"),cv=el("button","cover"),t=el("b"),img=el("img"),n=el("strong"),d=el("span","dim"),p=el("button","go","Играть");
+ img.alt="";cv.append(t,img);c.append(cv,n,d,p);const o={c,cv,t,img,n,d,p,v:-1};cv.onclick=()=>edit(id);p.onclick=()=>run(()=>api("play",{id}));cards.set(id,o);return o}
+const jobs=new Map();
+function jobCard(id){const c=el("section","g"),cv=el("div","cover"),n=el("strong"),d=el("span","dim"),b=el("progress"),x=el("button","","Убрать");cv.append(el("b","","Распаковка"));c.append(cv,n,b,d,x);x.onclick=()=>run(()=>api("remove",{id}));const o={c,n,d,b,x};jobs.set(id,o);return o}
+function draw(){const q=$("q").value.trim().toLowerCase(),k=$("sort").value,G=$("grid");
+ const list=S.games.filter(g=>g.name.toLowerCase().includes(q)).sort((a,b)=>k==="name"?a.name.localeCompare(b.name):k==="played"?b.played-a.played:(b.last||b.added)-(a.last||a.added));
+ const order=[];
+ for(const j of S.jobs){const o=jobs.get(j.id)||jobCard(j.id);o.n.textContent=j.name;o.b.value=j.done/j.total;o.b.hidden=o.x.hidden=false;o.x.hidden=!j.error;o.b.hidden=!!j.error;o.d.textContent=j.error||Math.floor(j.done/j.total*100)+"%";order.push(o.c)}
+ for(const g of list){const o=cards.get(g.id)||card(g.id);o.n.textContent=o.t.textContent=g.name;o.n.title=g.name;o.cv.setAttribute("aria-label","Настройки: "+g.name);o.cv.style.background=`linear-gradient(160deg,hsl(${hue(g.name)} 45% 38%),hsl(${hue(g.name)+40} 50% 18%))`;
+  if(o.v!==g.cover){o.v=g.cover;o.img.hidden=!g.cover;if(g.cover)o.img.src="/cover/"+g.id+"?"+g.cover}
+  o.d.textContent=g.missing?"Файл игры не найден":hours(g.played);o.p.disabled=g.running||g.missing;o.p.textContent=g.running?"Запущена":"Играть";order.push(o.c)}
+ order.forEach((c,i)=>{if(G.children[i]!==c)G.insertBefore(c,G.children[i]||null)});while(G.children.length>order.length)G.lastChild.remove();
+ for(const m of[cards,jobs])for(const id of m.keys())if(![...S.games,...S.jobs].some(x=>x.id===id))m.delete(id);
+ $("empty").hidden=S.games.length+S.jobs.length>0}
+async function tick(){S=await api("status");draw()}
+async function loop(){if(bye)return;try{await tick();if(lost){lost=false;$("msg").textContent=""}}catch(e){lost=true;$("msg").textContent="Нет связи с программой. Запусти её снова и обнови страницу."}setTimeout(loop,1500)}
+async function edit(id){cur=S.games.find(g=>g.id===id);$("et").textContent=$("en").value=cur.name;$("ei").textContent="В игре: "+hours(cur.played)+" · "+cur.dir;$("emsg").textContent="";$("ef2").hidden=!cur.managed;$("ex").replaceChildren();$("ed").showModal();
+ run(async()=>{const r=await api("exes",{id});$("ex").replaceChildren(...r.exes.map(x=>{const o=el("option","",x);o.value=x;o.selected=x===r.now;return o}))},"emsg")}
+$("ef").onsubmit=e=>{e.preventDefault();run(async()=>{const b={id:cur.id,name:$("en").value};if($("ex").value)b.exe=$("ex").value;await api("edit",b);$("ed").close()},"emsg")};
+$("ec").onchange=e=>{const f=e.target.files[0];e.target.value="";if(f)run(async()=>{await api("cover/"+cur.id,f);$("emsg").textContent="Обложка сохранена"},"emsg")};
+$("eo").onclick=()=>run(()=>api("open",{id:cur.id}),"emsg");
+$("er").onclick=()=>run(async()=>{await api("remove",{id:cur.id});$("ed").close()},"emsg");
+$("ef2").onclick=()=>{if(confirm("Удалить «"+cur.name+"» с диска? Папка со всем содержимым, включая сохранения внутри неё, исчезнет навсегда."))run(async()=>{await api("remove",{id:cur.id,files:true});$("ed").close()},"emsg")};
+$("add").onclick=()=>{$("amsg").textContent="";$("path").value="";$("addd").showModal()};
+$("pick").onclick=()=>run(async()=>{$("pick").disabled=true;$("amsg").textContent="Окно выбора открыто. Если его не видно, оно за браузером.";try{await api("pick",{});$("amsg").textContent="";$("addd").close()}finally{$("pick").disabled=false}},"amsg");
+$("pf").onsubmit=e=>{e.preventDefault();run(async()=>{await api("add",{path:$("path").value});$("addd").close()},"amsg")};
+document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
+$("q").oninput=$("sort").onchange=draw;
+$("quit").onclick=async()=>{try{await api("quit",{});bye=true;document.body.replaceChildren(el("main","","Программа закрыта. Вкладку можно закрыть."))}catch(e){$("msg").textContent=e.message}};
+loop();
+</script></body></html>
