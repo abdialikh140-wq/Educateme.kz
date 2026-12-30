@@ -20,16 +20,21 @@ jobs:
         env:
           PYTHONUTF8: "1"
       - run: python pack.py
-      - name: Check that the packed program starts and quits
+      - name: Check that the app window opens
         run: |
           Expand-Archive dist/MyGames.zip "$env:RUNNER_TEMP/unpacked"
-          & "$env:RUNNER_TEMP/unpacked/MyGames/MyGames.bat" --no-browser
-          $page = $null
-          foreach ($i in 1..30) {
-            try { $page = (Invoke-WebRequest http://127.0.0.1:8770/ -TimeoutSec 2).Content; break } catch { Start-Sleep 1 }
+          $app = "$env:RUNNER_TEMP/unpacked/MyGames"
+          # Проводник ставит такую отметку на файлы из скачанного архива
+          Get-ChildItem $app -Recurse -Filter *.dll | ForEach-Object {
+            Set-Content -Path $_.FullName -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
           }
-          if (-not $page) { Get-Content "$HOME/.my-games/log.txt"; throw "did not start" }
-          $h = @{"X-Token" = [regex]::Match($page, 'const T="([^"]+)"').Groups[1].Value}
-          Invoke-WebRequest http://127.0.0.1:8770/api/quit -Method Post -Body "{}" -Headers $h | Out-Null
+          $report = "$env:RUNNER_TEMP/check.txt"
+          & "$app/MyGames.exe" --self-check $report
+          foreach ($i in 1..50) { if (Test-Path $report) { break }; Start-Sleep 1 }
+          if (Test-Path "$HOME/.my-games/log.txt") { Get-Content "$HOME/.my-games/log.txt" }
+          if (-not (Test-Path $report)) { throw "no window" }
+          $text = Get-Content $report
+          echo $text
+          if ($text -ne "ok edgechromium window=True") { throw "bad window: $text" }
           foreach ($i in 1..15) { if (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { exit 0 }; Start-Sleep 1 }
           throw "did not quit"

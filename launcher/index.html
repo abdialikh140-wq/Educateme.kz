@@ -32,7 +32,7 @@ dialog label{display:block;margin:12px 0 4px}dialog input:not([type=file]),dialo
 <div class="row"><button class="go">Сохранить</button><label class="btn">Обложка<input class="vh" type="file" id="ec" accept="image/png,image/jpeg,image/webp"></label><button type="button" id="eo">Открыть папку</button></div>
 <div class="row"><button type="button" id="er">Убрать из библиотеки</button><button type="button" id="ef2">Удалить с диска</button><button type="button" data-close>Закрыть</button></div></form><div class="dim" id="emsg" role="alert"></div></dialog>
 <script>
-const T="__TOKEN__",$=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const T="__TOKEN__",APP="__APP__"==="1",$=i=>document.getElementById(i),el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
 let S={games:[],jobs:[]},cur=null,bye=false,lost=false;
 async function api(p,b){const r=await fetch("/api/"+p,{method:b===undefined?"GET":"POST",headers:{"X-Token":T},body:b instanceof Blob?b:b&&JSON.stringify(b)});const j=await r.json();if(!r.ok)throw Error(j.error);return j}
 const run=async(f,where="msg")=>{try{$(where).textContent="";await f();await tick()}catch(e){$(where).textContent=e.message}};
@@ -63,10 +63,11 @@ $("eo").onclick=()=>run(()=>api("open",{id:cur.id}),"emsg");
 $("er").onclick=()=>run(async()=>{await api("remove",{id:cur.id});$("ed").close()},"emsg");
 $("ef2").onclick=()=>{if(confirm("Удалить «"+cur.name+"» с диска? Папка со всем содержимым, включая сохранения внутри неё, исчезнет навсегда."))run(async()=>{await api("remove",{id:cur.id,files:true});$("ed").close()},"emsg")};
 $("add").onclick=()=>{$("amsg").textContent="";$("path").value="";$("addd").showModal()};
-$("pick").onclick=()=>run(async()=>{$("pick").disabled=true;$("amsg").textContent="Окно выбора открыто. Если его не видно, оно за браузером.";try{await api("pick",{});$("amsg").textContent="";$("addd").close()}finally{$("pick").disabled=false}},"amsg");
+$("pick").onclick=()=>run(async()=>{$("pick").disabled=true;$("amsg").textContent="Выбери файл в открывшемся окне.";try{await api("pick",{});$("amsg").textContent="";$("addd").close()}finally{$("pick").disabled=false}},"amsg");
 $("pf").onsubmit=e=>{e.preventDefault();run(async()=>{await api("add",{path:$("path").value});$("addd").close()},"amsg")};
 document.querySelectorAll("[data-close]").forEach(b=>b.onclick=()=>b.closest("dialog").close());
 $("q").oninput=$("sort").onchange=draw;
 $("quit").onclick=async()=>{try{await api("quit",{});bye=true;document.body.replaceChildren(el("main","","Программа закрыта. Вкладку можно закрыть."))}catch(e){$("msg").textContent=e.message}};
+$("quit").hidden=APP;$("pick").hidden=!APP;if(!APP)document.querySelector("#pf label").textContent="Вставь путь к файлу";
 loop();
 </script></body></html>

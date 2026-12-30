@@ -12,6 +12,7 @@ import zipfile
 from pathlib import Path
 
 import app
+import window
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 20
 
@@ -41,8 +42,9 @@ class Launcher(unittest.TestCase):
         self.root = Path(t.name).resolve()
         self.lib = self.make()
         self.quit = threading.Event()
-        self.picked = ""
-        self.server = app.make_server(self.lib, 0, "tok", self.quit.set, lambda: self.picked)
+        self.picked, self.shown = "", []
+        self.server = app.make_server(self.lib, 0, "tok", self.quit.set,
+                                      lambda: self.picked, lambda: self.shown.append(1))
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -138,6 +140,26 @@ class Launcher(unittest.TestCase):
         self.assertFalse(self.quit.is_set())
         self.assertEqual(self.call("api/quit", {})[0], 200)
         self.assertTrue(self.quit.wait(2))
+
+    def test_second_start_shows_window(self):
+        self.assertEqual(self.call("show", b"", host="evil.example")[0], 403)
+        self.assertEqual(self.call("show", b"", token="")[1], {"window": True})
+        self.assertEqual(self.shown, [1])
+
+    def test_close_waits_for_game(self):
+        class Fake:
+            log = []
+
+            def __getattr__(self, name):
+                return lambda: self.log.append(name)
+        busy = [True]
+        w = window.AppWindow.__new__(window.AppWindow)
+        w.w, w.busy, w.waiting = Fake(), lambda: busy[0], False
+        self.assertFalse(w.on_closing())
+        self.assertTrue(wait(lambda: w.w.log == ["hide"]))
+        busy[0] = False
+        self.assertTrue(wait(lambda: w.w.log == ["hide", "destroy"]))
+        self.assertTrue(w.on_closing())
 
 
 if __name__ == "__main__":

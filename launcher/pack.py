@@ -2,6 +2,7 @@
 import io
 import json
 import shutil
+import subprocess
 import sys
 import urllib.request
 import zipfile
@@ -11,15 +12,16 @@ HERE = Path(__file__).resolve().parent
 NUGET = "https://api.nuget.org/v3-flatcontainer/python"
 SKIP = ("Lib/test/", "Lib/idlelib/", "Lib/tkinter/", "Lib/ensurepip/", "Lib/site-packages/",
         "include/", "libs/", "Scripts/")
-BAT = '''@echo off
-cd /d "%~dp0"
-if not exist "python\\pythonw.exe" (
-  echo Unpack the whole archive first, then run this file again.
-  pause
-  exit /b 1
-)
-start "" "python\\pythonw.exe" "app\\app.py" %*
-'''
+LIBS = ["pywebview==6.2.1", "pythonnet==3.0.5", "clr_loader", "cffi", "pycparser", "bottle",
+        "typing_extensions", "proxy_tools"]
+
+
+def run(*cmd):
+    subprocess.run([str(c) for c in cmd], check=True)
+
+
+def tool(name):
+    return shutil.which(f"x86_64-w64-mingw32-{name}") or shutil.which(name)
 
 
 def get(url):
@@ -41,7 +43,20 @@ with zipfile.ZipFile(io.BytesIO(get(f"{NUGET}/{version}/python.{version}.nupkg")
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(z.read(i))
 (root / "app").mkdir()
-for f in ("app.py", "system.py", "index.html"):
+for f in ("app.py", "system.py", "window.py", "index.html", "icon.ico"):
     shutil.copy(HERE / f, root / "app" / f)
-(root / "MyGames.bat").write_bytes(BAT.replace("\n", "\r\n").encode())
+
+# Библиотеки окна. proxy_tools выложен только исходником, поэтому сначала собираем его.
+wheels, site = out / "wheels", root / "python/Lib/site-packages"
+pip = [sys.executable, "-m", "pip", "-q", "--disable-pip-version-check"]
+run(*pip, "wheel", "proxy_tools", "--no-deps", "-w", wheels)
+run(*pip, "install", "--target", site, "--no-deps", "--platform", "win_amd64", "--python-version",
+    "3.13", "--only-binary=:all:", "--find-links", wheels, *LIBS)
+shutil.rmtree(site / "bin", ignore_errors=True)
+
+# MyGames.exe со значком
+(out / "icon.rc").write_text('1 ICON "icon.ico"\n')
+run(tool("windres"), "-I", HERE, out / "icon.rc", "-O", "coff", "-o", out / "icon.res")
+run(tool("gcc"), "-municode", "-mwindows", "-O2", "-s", "-static", "-finput-charset=UTF-8",
+    HERE / "MyGames.c", out / "icon.res", "-o", root / "MyGames.exe")
 print(shutil.make_archive(str(out / "MyGames"), "zip", out, "MyGames"))

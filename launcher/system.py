@@ -1,4 +1,4 @@
-"""Всё, что зависит от операционной системы: выбор файла и запуск игры."""
+"""Всё, что зависит от операционной системы: запуск игры и открытие папки."""
 import ctypes
 import os
 import subprocess
@@ -30,18 +30,6 @@ if WINDOWS:
                     ("lpIDList", ctypes.c_void_p), ("lpClass", w.LPCWSTR), ("hkeyClass", w.HKEY),
                     ("dwHotKey", w.DWORD), ("hIcon", w.HANDLE), ("hProcess", w.HANDLE)]
 
-    class OpenName(ctypes.Structure):
-        _fields_ = [("lStructSize", w.DWORD), ("hwndOwner", w.HWND), ("hInstance", w.HINSTANCE),
-                    ("lpstrFilter", ctypes.c_void_p), ("lpstrCustomFilter", ctypes.c_void_p),
-                    ("nMaxCustFilter", w.DWORD), ("nFilterIndex", w.DWORD),
-                    ("lpstrFile", ctypes.c_void_p), ("nMaxFile", w.DWORD),
-                    ("lpstrFileTitle", ctypes.c_void_p), ("nMaxFileTitle", w.DWORD),
-                    ("lpstrInitialDir", w.LPCWSTR), ("lpstrTitle", w.LPCWSTR), ("Flags", w.DWORD),
-                    ("nFileOffset", w.WORD), ("nFileExtension", w.WORD), ("lpstrDefExt", w.LPCWSTR),
-                    ("lCustData", w.LPARAM), ("lpfnHook", ctypes.c_void_p),
-                    ("lpTemplateName", w.LPCWSTR), ("pvReserved", ctypes.c_void_p),
-                    ("dwReserved", w.DWORD), ("FlagsEx", w.DWORD)]
-
     shell32 = ctypes.WinDLL("shell32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.WaitForSingleObject.argtypes = [w.HANDLE, w.DWORD]
@@ -72,22 +60,6 @@ if WINDOWS:
 
 def launch(exe):
     return ShellGame(exe) if WINDOWS else PopenGame(exe)
-
-
-def pick_file():
-    """Обычное окно выбора файла. Возвращает путь или пустую строку."""
-    if not WINDOWS:
-        raise ValueError("Окно выбора есть только в Windows. Вставь путь к файлу.")
-    ctypes.windll.ole32.CoInitializeEx(None, 2)
-    user32 = ctypes.windll.user32
-    user32.GetForegroundWindow.restype = w.HWND
-    kinds = ctypes.create_unicode_buffer("Игры (*.exe, *.zip)\0*.exe;*.zip\0\0")
-    buf = ctypes.create_unicode_buffer(32768)
-    o = OpenName(lStructSize=ctypes.sizeof(OpenName), hwndOwner=user32.GetForegroundWindow(),
-                 lpstrFilter=ctypes.addressof(kinds), nFilterIndex=1,
-                 lpstrFile=ctypes.addressof(buf), nMaxFile=len(buf),
-                 lpstrTitle="Выбери игру", Flags=0x80000 | 0x1000 | 0x8 | 0x4)
-    return buf.value if ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(o)) else ""
 
 
 def open_folder(path):

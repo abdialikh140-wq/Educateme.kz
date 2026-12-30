@@ -9,12 +9,15 @@ import stat
 import sys
 import threading
 import time
+import traceback
+import urllib.request
 import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import system
+import window
 
 HERE = Path(__file__).resolve().parent
 MAX_BODY = 10 * 1024 * 1024
@@ -232,13 +235,16 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = sys.platform != "win32"
 
 
-def make_server(lib, port, token, on_quit, pick=system.pick_file):
+def make_server(lib, port, token, on_quit, pick=None, on_show=None):
     page = (HERE / "index.html").read_text("utf-8").replace("__TOKEN__", token)
+    page = page.replace("__APP__", "1" if pick else "")
     picking = threading.Lock()
 
     def pick_and_add():
+        if not pick:
+            raise ValueError("Вставь путь к файлу ниже")
         if not picking.acquire(blocking=False):
-            raise ValueError("Окно выбора уже открыто, посмотри за браузером")
+            raise ValueError("Окно выбора уже открыто, посмотри за программой")
         try:
             path = pick()
         finally:
@@ -286,6 +292,10 @@ def make_server(lib, port, token, on_quit, pick=system.pick_file):
             self.reply(404, {"error": "Не найдено"})
 
         def do_POST(self):
+            if self.path == "/show" and self.allowed(False):  # программу запустили ещё раз
+                if on_show:
+                    on_show()
+                return self.reply(200, {"window": bool(on_show)})
             if not self.allowed():
                 return self.reply(403, {"error": "Нет доступа"})
             try:
@@ -329,7 +339,8 @@ def main():
     ap.add_argument("--data", default=Path.home() / ".my-games")
     ap.add_argument("--games", default=Path.home() / "MyGames")
     ap.add_argument("--port", type=int, default=8770)
-    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--no-browser", action="store_true", help="без окна и браузера")
+    ap.add_argument("--self-check", help="открыть окно, записать результат в файл и выйти")
     a = ap.parse_args()
     if sys.stdout is None:  # запуск без консоли: сообщения пишем в файл
         Path(a.data).mkdir(parents=True, exist_ok=True)
@@ -339,12 +350,27 @@ def main():
     url = f"http://127.0.0.1:{a.port}/"
     with socket.socket() as s:
         s.settimeout(1)
-        if s.connect_ex(("127.0.0.1", a.port)) == 0:
-            print("Программа уже запущена.")
-            if not a.no_browser:
+        busy = s.connect_ex(("127.0.0.1", a.port)) == 0
+    if busy:
+        print("Программа уже запущена.")
+        with urllib.request.urlopen(url + "show", b"", timeout=5) as r:
+            if not json.load(r)["window"] and not a.no_browser:
                 webbrowser.open(url)
-            return
-    server = make_server(Library(a.data, a.games), a.port, secrets.token_urlsafe(24),
+        return
+
+    lib, win = Library(a.data, a.games), None
+    if not a.no_browser and window.available():
+        try:
+            win = window.AppWindow(url, lambda: bool(lib.running))
+        except Exception:  # без окна программа всё равно полезна
+            traceback.print_exc()
+    token = secrets.token_urlsafe(24)
+    if win:
+        server = make_server(lib, a.port, token, win.close, win.pick, win.show)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        win.run(a.self_check)
+        return
+    server = make_server(lib, a.port, token,
                          lambda: threading.Thread(target=server.shutdown).start())
     print(f"Открой {url}")
     if not a.no_browser:
